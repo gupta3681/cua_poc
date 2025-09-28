@@ -1,161 +1,171 @@
 """
-Main application file for LangGraph application.
-Demonstrates basic usage and provides entry points for the application.
+Main application for the LangGraph Computer Use workflow.
+This demonstrates the agent-computer interaction for web automation tasks.
 """
 
+import os
 import asyncio
-from typing import Dict, Any, Optional
-from services.graph_service import GraphService
-from services.node_service import NodeService
-from llms import get_default_llm
+from typing import List, Optional
+from langchain_core.messages import HumanMessage
+from services.graph_service import ComputerUseGraph
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Configure LangSmith tracing
+if os.getenv("LANGCHAIN_TRACING_V2") == "true":
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
+    if os.getenv("LANGCHAIN_API_KEY"):
+        os.environ["LANGCHAIN_API_KEY"] = os.getenv("LANGCHAIN_API_KEY")
+    if os.getenv("LANGCHAIN_PROJECT"):
+        os.environ["LANGCHAIN_PROJECT"] = os.getenv("LANGCHAIN_PROJECT")
+    print("🔍 LangSmith tracing enabled")
 
 
-class LangGraphApp:
-    """Main application class for LangGraph workflows."""
+async def run_computer_use_task(task: str, use_browserbase: bool = True) -> None:
+    """
+    Run a computer use task using the LangGraph workflow.
     
-    def __init__(self):
-        self.graph_service = GraphService()
-        self.node_service = NodeService()
+    Args:
+        task: Description of the task to complete
+        use_browserbase: Whether to use Browserbase (True) or local Playwright (False)
+    """
+    print(f"🚀 Starting computer use task: {task}")
+    print(f"📱 Using {'Browserbase' if use_browserbase else 'Local Playwright'}")
+    print("-" * 60)
     
-    def run_simple_chat(self, user_input: str, thread_id: str = "default") -> str:
-        """
-        Run a simple chat conversation.
-        
-        Args:
-            user_input: User's message
-            thread_id: Conversation thread ID
-            
-        Returns:
-            AI response as string
-        """
-        result = self.graph_service.run_conversation(user_input, thread_id)
-        
-        # Extract the last AI message
-        messages = result.get("messages", [])
-        if messages:
-            last_message = messages[-1]
-            return last_message.content
-        
-        return "No response generated."
+    # Initialize the graph
+    graph = ComputerUseGraph(use_browserbase=use_browserbase)
     
-    def create_custom_workflow(self):
-        """Example of creating a custom workflow."""
-        # Create custom nodes
-        chat_node = self.node_service.create_chat_node(
-            system_prompt="You are a helpful assistant that provides concise answers."
-        )
+    try:
+        # Run the workflow with LangSmith tracing
+        from langsmith import traceable
         
-        classifier_node = self.node_service.create_classifier_node(
-            categories=["question", "request", "greeting", "other"]
-        )
+        @traceable(name="computer_use_task", project_name=os.getenv("LANGCHAIN_PROJECT", "computer-use-agent"))
+        async def traced_workflow():
+            return await graph.run(task)
         
-        reasoning_node = self.node_service.create_reasoning_node()
+        final_state = await traced_workflow()
         
-        # Define the workflow
-        nodes = {
-            "classify": classifier_node,
-            "reason": reasoning_node,
-            "respond": chat_node
-        }
+        print("\n✅ Task completed!")
+        print(f"📊 Total actions taken: {len(final_state.get('action_history', []))}")
+        print(f"🌐 Final URL: {final_state.get('current_url', 'Unknown')}")
         
-        edges = [
-            ("classify", "reason"),
-            ("reason", "respond"),
-            ("respond", "END")
-        ]
+        # Print action history
+        action_history = final_state.get('action_history', [])
+        if action_history:
+            print("\n📝 Action History:")
+            for i, action in enumerate(action_history[-10:], 1):  # Show last 10 actions
+                action_info = action.get('action', {})
+                reasoning = action.get('reasoning', 'No reasoning')
+                action_type = action_info.get('type', 'Unknown') if isinstance(action_info, dict) else str(action_info)
+                print(f"  {i}. {action_type} - {reasoning}")
         
-        # Create and return the custom graph
-        return self.graph_service.create_custom_graph(nodes, edges)
-    
-    def run_classification_workflow(self, user_input: str) -> Dict[str, Any]:
-        """
-        Run a workflow that classifies input and responds accordingly.
+        return final_state
         
-        Args:
-            user_input: User's input to classify and respond to
-            
-        Returns:
-            Complete workflow result
-        """
-        custom_graph = self.create_custom_workflow()
-        
-        initial_state = {
-            "messages": [{"role": "user", "content": user_input}],
-            "context": {},
-            "current_step": "start"
-        }
-        
-        config = {"configurable": {"thread_id": "classification_workflow"}}
-        result = custom_graph.invoke(initial_state, config=config)
-        
-        return result
+    except Exception as e:
+        print(f"❌ Error during task execution: {e}")
+        return None
+    finally:
+        # Clean up resources
+        await graph.cleanup()
 
 
-def main():
-    """Main function demonstrating the application usage."""
-    print("🚀 Starting LangGraph Application...")
+async def interactive_mode():
+    """Run the application in interactive mode."""
+    print("🤖 LangGraph Computer Use - Interactive Mode")
+    print("=" * 50)
     
-    # Initialize the application
-    app = LangGraphApp()
+    # Check for required environment variables
+    required_vars = ["OPENAI_API_KEY"]
+    if not all(os.getenv(var) for var in required_vars):
+        print("❌ Missing required environment variables:")
+        for var in required_vars:
+            if not os.getenv(var):
+                print(f"  - {var}")
+        print("\nPlease set these in your .env file")
+        return
     
-    # Example 1: Simple chat
-    print("\n📝 Example 1: Simple Chat")
-    response = app.run_simple_chat("Hello! Can you help me understand what LangGraph is?")
-    print(f"AI: {response}")
+    # Check for Browserbase configuration
+    use_browserbase = bool(os.getenv("BROWSERBASE_API_KEY") and os.getenv("BROWSERBASE_PROJECT_ID"))
     
-    # Example 2: Classification workflow
-    print("\n🔍 Example 2: Classification Workflow")
-    result = app.run_classification_workflow("What's the weather like today?")
-    print(f"Classification: {result.get('classification', 'Unknown')}")
+    if use_browserbase:
+        print("✅ Browserbase configuration found")
+    else:
+        print("⚠️  Browserbase not configured - would use local Playwright (not implemented)")
+        print("   Set BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID in .env to use Browserbase")
+        return
     
-    # Interactive mode
-    print("\n💬 Interactive Mode (type 'quit' to exit)")
     while True:
-        user_input = input("\nYou: ").strip()
+        print("\n" + "=" * 50)
+        print("Enter a task for the computer to perform (or 'quit' to exit):")
+        print("Examples:")
+        print("  - 'Check the latest OpenAI news on bing.com'")
+        print("  - 'Search for Python tutorials on Google'")
+        print("  - 'Navigate to GitHub and find trending repositories'")
         
-        if user_input.lower() in ['quit', 'exit', 'q']:
+        task = input("\n📝 Task: ").strip()
+        
+        if task.lower() in ['quit', 'exit', 'q']:
             print("👋 Goodbye!")
             break
         
-        if user_input:
-            try:
-                response = app.run_simple_chat(user_input)
-                print(f"AI: {response}")
-            except Exception as e:
-                print(f"❌ Error: {e}")
+        if not task:
+            print("⚠️  Please enter a valid task")
+            continue
+        
+        try:
+            await run_computer_use_task(task, use_browserbase)
+        except KeyboardInterrupt:
+            print("\n⏹️  Task interrupted by user")
+        except Exception as e:
+            print(f"❌ Unexpected error: {e}")
 
 
-async def async_main():
-    """Async version of main function for advanced use cases."""
-    print("🚀 Starting Async LangGraph Application...")
+async def run_example_tasks():
+    """Run some example tasks to demonstrate the workflow."""
+    print("🎯 Running Example Tasks")
+    print("=" * 30)
     
-    app = LangGraphApp()
-    
-    # Example of running multiple conversations concurrently
-    tasks = [
-        app.run_simple_chat("What is AI?", "thread_1"),
-        app.run_simple_chat("Explain machine learning", "thread_2"),
-        app.run_simple_chat("What is LangGraph?", "thread_3")
+    example_tasks = [
+        "Check the latest OpenAI news on bing.com"
     ]
     
-    # Note: For actual async support, you'd need to implement async versions
-    # of the graph execution methods
-    responses = await asyncio.gather(*[asyncio.create_task(asyncio.to_thread(lambda: task)) for task in tasks])
+    for i, task in enumerate(example_tasks, 1):
+        print(f"\n📋 Example {i}: {task}")
+        try:
+            await run_computer_use_task(task)
+        except Exception as e:
+            print(f"❌ Example {i} failed: {e}")
+        
+        if i < len(example_tasks):
+            input("\nPress Enter to continue to next example...")
+
+
+async def main():
+    """Main application entry point."""
+    print("🚀 LangGraph Computer Use Application")
+    print("=" * 40)
     
-    for i, response in enumerate(responses, 1):
-        print(f"Response {i}: {response}")
+    while True:
+        print("\nChoose an option:")
+        print("1. Interactive Mode - Enter custom tasks")
+        print("2. Run Example Tasks")
+        print("3. Quit")
+        
+        choice = input("\n👉 Enter your choice (1-3): ").strip()
+        
+        if choice == "1":
+            await interactive_mode()
+        elif choice == "2":
+            await run_example_tasks()
+        elif choice == "3":
+            print("👋 Goodbye!")
+            break
+        else:
+            print("⚠️  Invalid choice. Please enter 1, 2, or 3.")
 
 
 if __name__ == "__main__":
-    # Check if we have the required environment variables
-    import os
-    if not os.getenv("OPENAI_API_KEY"):
-        print("❌ Error: OPENAI_API_KEY environment variable is required")
-        print("Please set your OpenAI API key in the .env file")
-        exit(1)
-    
-    # Run the main application
-    main()
-    
-    # Uncomment to run async version
-    # asyncio.run(async_main())
+    asyncio.run(main())
